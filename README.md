@@ -1,5 +1,7 @@
 # 群聊 LLM 白名单
 
+本项目是根据[cgefw/astrbot_plugin_group_llm_guard](https://github.com/cgefw/astrbot_plugin_group_llm_guard)修改的，原项目是黑名单功能，我改成了白名单群组+白名单用户无视群组。
+
 这个 AstrBot 插件采用**白名单模式**控制群聊的 LLM 聊天权限：只有白名单中的群或用户才允许使用 LLM，其余一律拦截。同时保留 `/` 指令。
 
 ## 安装
