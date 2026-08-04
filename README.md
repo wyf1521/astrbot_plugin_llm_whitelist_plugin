@@ -9,7 +9,7 @@
 在 AstrBot 插件管理里通过 GitHub 仓库安装：
 
 ```text
-https://github.com/cgefw/astrbot_plugin_group_llm_guard
+https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
 ```
 
 也可以手动把仓库克隆到 AstrBot 的 `data/plugins/` 下，然后在 WebUI 重载插件。
