@@ -1,15 +1,15 @@
 {
-  "disabled_group_ids": {
-    "description": "关闭 LLM 聊天的群聊 ID",
+  "enabled_group_ids": {
+    "description": "允许 LLM 聊天的群聊 ID（白名单模式）",
     "type": "list",
     "default": [],
-    "hint": "填写平台群号 group_id。也支持 platform:group_id、platform_id:group_id 或完整 UMO，用于区分多个同平台机器人。"
+    "hint": "填写平台群号 group_id。也支持 platform:group_id、platform_id:group_id 或完整 UMO，用于区分多个同平台机器人。只有在此列表中的群才允许使用 LLM，其余群一律拦截。留空则所有群都被拦截。"
   },
   "allow_command_llm": {
     "description": "允许指令内调用 LLM",
     "type": "bool",
     "default": true,
-    "hint": "开启后，被关闭群聊中的 / 指令仍可执行；如果某个指令主动调用 LLM，也会被放行。"
+    "hint": "开启后，被拦截群聊中的 / 指令仍可执行；如果某个指令主动调用 LLM，也会被放行。"
   },
   "blocked_reply": {
     "description": "拦截提示",

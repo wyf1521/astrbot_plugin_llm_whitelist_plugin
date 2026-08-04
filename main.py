@@ -19,9 +19,9 @@ class GroupLLMGuard(Star):
     async def block_group_llm_chat(
         self, event: AstrMessageEvent, req: ProviderRequest
     ) -> None:
-        """Block LLM requests from configured groups unless they come from commands."""
+        """Block LLM requests from groups NOT in the whitelist, unless they come from commands."""
         group_id = self._group_id(event)
-        if not group_id or not self._is_group_disabled(event, group_id):
+        if not group_id or self._is_group_enabled(event, group_id):
             return
 
         if self._allow_command_llm() and self._is_command_event(event):
@@ -46,34 +46,34 @@ class GroupLLMGuard(Star):
         pass
 
     @filter.permission_type(filter.PermissionType.ADMIN)
-    @groupllm.command("off", alias={"disable", "关闭"})
-    async def disable_group_llm(self, event: AstrMessageEvent, group_id: str = ""):
-        """关闭当前群或指定群的 LLM 聊天。"""
-        target_group = self._resolve_group_arg(event, group_id)
-        if not target_group:
-            yield event.plain_result("请在群聊中使用，或追加群号：/groupllm off <群号>")
-            return
-
-        disabled_groups = self._disabled_groups()
-        if target_group not in disabled_groups:
-            disabled_groups.append(target_group)
-            self._set_disabled_groups(disabled_groups)
-
-        yield event.plain_result(f"已关闭群 {target_group} 的 LLM 聊天。/ 指令仍可使用。")
-
-    @filter.permission_type(filter.PermissionType.ADMIN)
     @groupllm.command("on", alias={"enable", "开启"})
     async def enable_group_llm(self, event: AstrMessageEvent, group_id: str = ""):
-        """恢复当前群或指定群的 LLM 聊天。"""
+        """将当前群或指定群加入 LLM 白名单。"""
         target_group = self._resolve_group_arg(event, group_id)
         if not target_group:
             yield event.plain_result("请在群聊中使用，或追加群号：/groupllm on <群号>")
             return
 
-        disabled_groups = [gid for gid in self._disabled_groups() if gid != target_group]
-        self._set_disabled_groups(disabled_groups)
+        enabled_groups = self._enabled_groups()
+        if target_group not in enabled_groups:
+            enabled_groups.append(target_group)
+            self._set_enabled_groups(enabled_groups)
 
-        yield event.plain_result(f"已恢复群 {target_group} 的 LLM 聊天。")
+        yield event.plain_result(f"已允许群 {target_group} 使用 LLM 聊天。/ 指令不受影响。")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @groupllm.command("off", alias={"disable", "关闭"})
+    async def disable_group_llm(self, event: AstrMessageEvent, group_id: str = ""):
+        """将当前群或指定群移出 LLM 白名单。"""
+        target_group = self._resolve_group_arg(event, group_id)
+        if not target_group:
+            yield event.plain_result("请在群聊中使用，或追加群号：/groupllm off <群号>")
+            return
+
+        enabled_groups = [gid for gid in self._enabled_groups() if gid != target_group]
+        self._set_enabled_groups(enabled_groups)
+
+        yield event.plain_result(f"已禁止群 {target_group} 使用 LLM 聊天。")
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @groupllm.command("status", alias={"状态"})
@@ -84,27 +84,27 @@ class GroupLLMGuard(Star):
             yield event.plain_result("请在群聊中使用，或追加群号：/groupllm status <群号>")
             return
 
-        status = "关闭" if target_group in self._disabled_groups() else "开启"
+        status = "开启" if target_group in self._enabled_groups() else "关闭"
         yield event.plain_result(f"群 {target_group} 的 LLM 聊天当前为：{status}")
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @groupllm.command("list", alias={"列表"})
-    async def list_disabled_groups(self, event: AstrMessageEvent):
-        """列出已关闭 LLM 聊天的群。"""
-        disabled_groups = self._disabled_groups()
-        if not disabled_groups:
-            yield event.plain_result("当前没有关闭 LLM 聊天的群。")
+    async def list_enabled_groups(self, event: AstrMessageEvent):
+        """列出白名单中允许 LLM 聊天的群。"""
+        enabled_groups = self._enabled_groups()
+        if not enabled_groups:
+            yield event.plain_result("当前白名单为空，所有群聊的 LLM 均被拦截。")
             return
 
-        yield event.plain_result("已关闭 LLM 聊天的群：\n" + "\n".join(disabled_groups))
+        yield event.plain_result("允许 LLM 聊天的群（白名单）：\n" + "\n".join(enabled_groups))
 
-    def _disabled_groups(self) -> list[str]:
-        groups = self.config.get("disabled_group_ids", [])
+    def _enabled_groups(self) -> list[str]:
+        groups = self.config.get("enabled_group_ids", [])
         if not isinstance(groups, list):
             return []
         return [str(group).strip() for group in groups if str(group).strip()]
 
-    def _set_disabled_groups(self, groups: list[str]) -> None:
+    def _set_enabled_groups(self, groups: list[str]) -> None:
         seen: set[str] = set()
         normalized_groups: list[str] = []
         for group in groups:
@@ -113,7 +113,7 @@ class GroupLLMGuard(Star):
                 normalized_groups.append(normalized)
                 seen.add(normalized)
 
-        self.config["disabled_group_ids"] = normalized_groups
+        self.config["enabled_group_ids"] = normalized_groups
         self.config.save_config()
 
     def _allow_command_llm(self) -> bool:
@@ -125,8 +125,8 @@ class GroupLLMGuard(Star):
     def _resolve_group_arg(self, event: AstrMessageEvent, group_id: str) -> str:
         return str(group_id or self._group_id(event) or "").strip()
 
-    def _is_group_disabled(self, event: AstrMessageEvent, group_id: str) -> bool:
-        disabled_groups = set(self._disabled_groups())
+    def _is_group_enabled(self, event: AstrMessageEvent, group_id: str) -> bool:
+        enabled_groups = set(self._enabled_groups())
         candidates = {
             group_id,
             event.session_id,
@@ -134,7 +134,7 @@ class GroupLLMGuard(Star):
             f"{event.get_platform_name()}:{group_id}",
             f"{event.get_platform_id()}:{group_id}",
         }
-        return any(candidate in disabled_groups for candidate in candidates if candidate)
+        return any(candidate in enabled_groups for candidate in candidates if candidate)
 
     def _is_command_event(self, event: AstrMessageEvent) -> bool:
         activated_handlers = event.get_extra("activated_handlers", []) or []
