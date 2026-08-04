@@ -19,9 +19,17 @@ class GroupLLMGuard(Star):
     async def block_group_llm_chat(
         self, event: AstrMessageEvent, req: ProviderRequest
     ) -> None:
-        """Block LLM requests from groups NOT in the whitelist, unless they come from commands."""
+        """Block LLM requests from groups NOT in the whitelist, unless the user is in the user whitelist, or they come from commands."""
         group_id = self._group_id(event)
-        if not group_id or self._is_group_enabled(event, group_id):
+        if not group_id:
+            return
+
+        # 群在白名单中，放行
+        if self._is_group_enabled(event, group_id):
+            return
+
+        # 用户在白名单中，即使群不在白名单也放行
+        if self._is_user_enabled(event):
             return
 
         if self._allow_command_llm() and self._is_command_event(event):
@@ -33,8 +41,9 @@ class GroupLLMGuard(Star):
             await event.send(event.plain_result(notice))
 
         logger.info(
-            "GroupLLMGuard blocked LLM chat: group=%s umo=%s prompt=%s",
+            "GroupLLMGuard blocked LLM chat: group=%s user=%s umo=%s prompt=%s",
             group_id,
+            self._user_id(event),
             event.unified_msg_origin,
             (getattr(req, "prompt", "") or "")[:80],
         )
@@ -98,6 +107,47 @@ class GroupLLMGuard(Star):
 
         yield event.plain_result("允许 LLM 聊天的群（白名单）：\n" + "\n".join(enabled_groups))
 
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @groupllm.command("useron", alias={"用户开启", "uon"})
+    async def enable_user_llm(self, event: AstrMessageEvent, user_id: str = ""):
+        """将指定用户加入用户白名单。"""
+        target_user = str(user_id).strip()
+        if not target_user:
+            yield event.plain_result("请指定用户 ID：/groupllm useron <用户ID>")
+            return
+
+        enabled_users = self._enabled_users()
+        if target_user not in enabled_users:
+            enabled_users.append(target_user)
+            self._set_enabled_users(enabled_users)
+
+        yield event.plain_result(f"已允许用户 {target_user} 使用 LLM 聊天。/ 指令不受影响。")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @groupllm.command("useroff", alias={"用户关闭", "uoff"})
+    async def disable_user_llm(self, event: AstrMessageEvent, user_id: str = ""):
+        """将指定用户移出用户白名单。"""
+        target_user = str(user_id).strip()
+        if not target_user:
+            yield event.plain_result("请指定用户 ID：/groupllm useroff <用户ID>")
+            return
+
+        enabled_users = [uid for uid in self._enabled_users() if uid != target_user]
+        self._set_enabled_users(enabled_users)
+
+        yield event.plain_result(f"已禁止用户 {target_user} 使用 LLM 聊天。")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @groupllm.command("userlist", alias={"用户列表", "ulist"})
+    async def list_enabled_users(self, event: AstrMessageEvent):
+        """列出用户白名单。"""
+        enabled_users = self._enabled_users()
+        if not enabled_users:
+            yield event.plain_result("当前用户白名单为空。")
+            return
+
+        yield event.plain_result("允许 LLM 聊天的用户（白名单）：\n" + "\n".join(enabled_users))
+
     def _enabled_groups(self) -> list[str]:
         groups = self.config.get("enabled_group_ids", [])
         if not isinstance(groups, list):
@@ -116,11 +166,47 @@ class GroupLLMGuard(Star):
         self.config["enabled_group_ids"] = normalized_groups
         self.config.save_config()
 
+    def _enabled_users(self) -> list[str]:
+        users = self.config.get("enabled_user_ids", [])
+        if not isinstance(users, list):
+            return []
+        return [str(user).strip() for user in users if str(user).strip()]
+
+    def _set_enabled_users(self, users: list[str]) -> None:
+        seen: set[str] = set()
+        normalized_users: list[str] = []
+        for user in users:
+            normalized = str(user).strip()
+            if normalized and normalized not in seen:
+                normalized_users.append(normalized)
+                seen.add(normalized)
+
+        self.config["enabled_user_ids"] = normalized_users
+        self.config.save_config()
+
+    def _is_user_enabled(self, event: AstrMessageEvent) -> bool:
+        user_id = self._user_id(event)
+        if not user_id:
+            return False
+        enabled_users = set(self._enabled_users())
+        candidates = {
+            user_id,
+            f"{event.get_platform_name()}:{user_id}",
+            f"{event.get_platform_id()}:{user_id}",
+        }
+        return any(candidate in enabled_users for candidate in candidates if candidate)
+
     def _allow_command_llm(self) -> bool:
         return bool(self.config.get("allow_command_llm", True))
 
     def _group_id(self, event: AstrMessageEvent) -> str:
         return str(event.get_group_id() or "").strip()
+
+    def _user_id(self, event: AstrMessageEvent) -> str:
+        sender = getattr(event, "get_sender_id", None)
+        if callable(sender):
+            return str(sender() or "").strip()
+        return str(getattr(event, "sender_id", "") or "").strip()
 
     def _resolve_group_arg(self, event: AstrMessageEvent, group_id: str) -> str:
         return str(group_id or self._group_id(event) or "").strip()
