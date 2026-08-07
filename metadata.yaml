@@ -1,8 +1,8 @@
 name: astrbot_plugin_llm_whitelist_plugin
-display_name: 群聊 LLM 白名单
-desc: 白名单模式：只允许指定群聊使用 LLM 聊天，同时保留 / 指令。
+display_name: 群聊/用户 LLM 白名单
+desc: 只允许指定群聊使用 LLM 聊天，白名单用户无视群组触发 LLM ,同时保留 / 指令。
 short_desc: 白名单模式控制群聊 LLM 使用权限。
-author: wyf
+author: wyf、项目修改自大佬(cgefw)
 version: 1.1.0
 repo: https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
 astrbot_version: ">=4.16,<5"
