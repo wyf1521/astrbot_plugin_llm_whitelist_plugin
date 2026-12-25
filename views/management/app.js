@@ -34,7 +34,7 @@ function escapeHtml(value) {
 function formatRate(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return "-";
-  return String(Number(num.toFixed(4)));
+  return String(Number(num.toFixed(6)));
 }
 
 function errMessage(error) {

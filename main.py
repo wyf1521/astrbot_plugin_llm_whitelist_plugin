@@ -85,13 +85,22 @@ class LLMWhitelistReplyPlugin(Star):
             return None
         return rate
 
+    @staticmethod
+    def _clean_id(value):
+        if value is None or isinstance(value, bool):
+            return ""
+        text = str(value).strip()
+        if text == "*":
+            return ""
+        return text
+
     def _clean_rate_map(self, raw):
         result = {}
         if not isinstance(raw, dict):
             return result
         for key, value in raw.items():
-            key = str(key).strip()
-            if not key or key == "*":
+            key = self._clean_id(key)
+            if not key:
                 continue
             rate = self._to_rate(value)
             if rate is not None:
@@ -103,8 +112,8 @@ class LLMWhitelistReplyPlugin(Star):
         if not isinstance(raw, dict):
             return result
         for group_id, users in raw.items():
-            group_id = str(group_id).strip()
-            if not group_id or group_id == "*":
+            group_id = self._clean_id(group_id)
+            if not group_id:
                 continue
             cleaned = self._clean_rate_map(users)
             if cleaned:
@@ -116,12 +125,12 @@ class LLMWhitelistReplyPlugin(Star):
         if not isinstance(raw, dict):
             return result
         for group_id, users in raw.items():
-            group_id = str(group_id).strip()
-            if not group_id or group_id == "*" or not isinstance(users, dict):
+            group_id = self._clean_id(group_id)
+            if not group_id or not isinstance(users, dict):
                 continue
             for user_id, entry in users.items():
-                user_id = str(user_id).strip()
-                if not user_id or user_id == "*" or not isinstance(entry, dict):
+                user_id = self._clean_id(user_id)
+                if not user_id or not isinstance(entry, dict):
                     continue
                 rate = self._to_rate(entry.get("rate"))
                 if rate is None:
@@ -159,10 +168,11 @@ class LLMWhitelistReplyPlugin(Star):
             try:
                 with open(self.state_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                if isinstance(data, dict):
-                    state["groups"] = self._clean_rate_map(data.get("groups"))
-                    state["users"] = self._clean_user_map(data.get("users"))
-                    state["self"] = self._clean_self_map(data.get("self"))
+                if not isinstance(data, dict):
+                    raise ValueError("数据文件根节点必须为 JSON 对象")
+                state["groups"] = self._clean_rate_map(data.get("groups"))
+                state["users"] = self._clean_user_map(data.get("users"))
+                state["self"] = self._clean_self_map(data.get("self"))
             except Exception:
                 logger.error(f"LLM 白名单与主动回复插件：读取数据文件失败，已备份为 .bak\n{traceback.format_exc()}")
                 try:
@@ -218,8 +228,8 @@ class LLMWhitelistReplyPlugin(Star):
         for item in raw:
             if not isinstance(item, dict):
                 continue
-            group_id = str(item.get("group_id", "")).strip()
-            user_id = str(item.get("user_id", "")).strip()
+            group_id = self._clean_id(item.get("group_id"))
+            user_id = self._clean_id(item.get("user_id"))
             rate = self._to_rate(item.get("rate"))
             if not group_id or not user_id or rate is None:
                 continue
@@ -305,9 +315,16 @@ class LLMWhitelistReplyPlugin(Star):
             return
 
         event.set_extra(PLUGIN_MARK_BLOCKED, True)
+        event.stop_event()
         notice = str(self.config.get("blocked_reply", "") or "").strip()
         if notice:
-            await event.send(event.plain_result(notice))
+            try:
+                await event.send(event.plain_result(notice))
+            except Exception as exc:
+                logger.warning(
+                    "LLM 白名单与主动回复插件：发送拦截提示失败，已继续拦截请求: %s",
+                    exc,
+                )
 
         logger.info(
             "GroupLLMGuard blocked LLM chat: group=%s user=%s umo=%s prompt=%s",
@@ -316,7 +333,6 @@ class LLMWhitelistReplyPlugin(Star):
             event.unified_msg_origin,
             (getattr(req, "prompt", "") or "")[:80],
         )
-        event.stop_event()
 
     @filter.command_group("groupllm", alias={"群llm", "gllm"})
     def groupllm(self):
@@ -421,13 +437,18 @@ class LLMWhitelistReplyPlugin(Star):
         groups = self.config.get("enabled_group_ids", [])
         if not isinstance(groups, list):
             return []
-        return [str(group).strip() for group in groups if str(group).strip()]
+        result = []
+        for group in groups:
+            group_id = self._clean_id(group)
+            if group_id and group_id not in result:
+                result.append(group_id)
+        return result
 
     def _set_enabled_groups(self, groups):
         seen = set()
         normalized_groups = []
         for group in groups:
-            normalized = str(group).strip()
+            normalized = self._clean_id(group)
             if normalized and normalized not in seen:
                 normalized_groups.append(normalized)
                 seen.add(normalized)
@@ -439,13 +460,18 @@ class LLMWhitelistReplyPlugin(Star):
         users = self.config.get("enabled_user_ids", [])
         if not isinstance(users, list):
             return []
-        return [str(user).strip() for user in users if str(user).strip()]
+        result = []
+        for user in users:
+            user_id = self._clean_id(user)
+            if user_id and user_id not in result:
+                result.append(user_id)
+        return result
 
     def _set_enabled_users(self, users):
         seen = set()
         normalized_users = []
         for user in users:
-            normalized = str(user).strip()
+            normalized = self._clean_id(user)
             if normalized and normalized not in seen:
                 normalized_users.append(normalized)
                 seen.add(normalized)
@@ -519,7 +545,7 @@ class LLMWhitelistReplyPlugin(Star):
             return []
         result = []
         for item in raw:
-            user_id = str(item).strip()
+            user_id = self._clean_id(item)
             if user_id and user_id not in result:
                 result.append(user_id)
         return result
@@ -553,8 +579,8 @@ class LLMWhitelistReplyPlugin(Star):
             if entry.get("enabled"):
                 return f"已开启（个人概率 {entry['rate']}）"
             if entry["rate"] > 0:
-                return f"已关闭（个人开关优先于群设置，重新开启后概率为 {entry['rate']}）"
-            return "已关闭（个人概率 0，重新开启将继承群设置或使用默认概率）"
+                return f"已关闭（个人开关优先于管理员/群设置，重新开启后概率为 {entry['rate']}）"
+            return "已关闭（个人概率 0，重新开启将继承管理员/群设置或使用默认概率）"
         users = self._user_rate_map().get(group_id, {})
         if user_id in users:
             return f"未单独开关，当前使用管理员设置的概率 {users[user_id]}"
@@ -795,12 +821,20 @@ LLM 白名单管理（管理员，/groupllm 或 /群llm）：
         if not self.plugin_enabled:
             yield event.plain_result("主动回复当前已被管理员关闭，暂时无法开启。")
             return
-        users = self.state["self"].setdefault(group_id, {})
+        users = self.state["self"].get(group_id, {})
         entry = users.get(user_id)
         if entry is None:
             inherited = self._inherited_rate(group_id, user_id)
             rate = inherited if inherited > 0 else self._default_self_rate()
-            users[user_id] = {"enabled": True, "rate": rate}
+            if rate <= 0:
+                yield event.plain_result(
+                    "当前没有可用的回复概率（默认概率为 0），请使用 /设置我的回复率 <0到1> 指定概率。"
+                )
+                return
+            self.state["self"].setdefault(group_id, {})[user_id] = {
+                "enabled": True,
+                "rate": rate,
+            }
             self._save_state()
             yield event.plain_result(f"已开启你在本群的主动回复，回复概率为 {rate}")
         elif entry.get("enabled"):
@@ -808,7 +842,13 @@ LLM 白名单管理（管理员，/groupllm 或 /群llm）：
         else:
             if entry["rate"] <= 0:
                 inherited = self._inherited_rate(group_id, user_id)
-                entry["rate"] = inherited if inherited > 0 else self._default_self_rate()
+                rate = inherited if inherited > 0 else self._default_self_rate()
+                if rate <= 0:
+                    yield event.plain_result(
+                        "当前没有可用的回复概率（默认概率为 0），请使用 /设置我的回复率 <0到1> 指定概率。"
+                    )
+                    return
+                entry["rate"] = rate
             entry["enabled"] = True
             self._save_state()
             yield event.plain_result(f"已开启你在本群的主动回复，回复概率为 {entry['rate']}")
@@ -873,7 +913,9 @@ LLM 白名单管理（管理员，/groupllm 或 /群llm）：
         ]
         yield event.plain_result("\n".join(lines))
 
-    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
+    @filter.event_message_type(
+        filter.EventMessageType.GROUP_MESSAGE, priority=-10_000
+    )
     async def on_group_message(self, event: AstrMessageEvent):
         """按概率触发群聊主动回复。"""
         if not self.plugin_enabled:
@@ -881,6 +923,8 @@ LLM 白名单管理（管理员，/groupllm 或 /群llm）：
         if event.is_at_or_wake_command or event.is_stopped():
             return
         if getattr(event, "call_llm", False):
+            return
+        if getattr(event, "_has_send_oper", False):
             return
         if event.get_extra("provider_request") is not None:
             return
