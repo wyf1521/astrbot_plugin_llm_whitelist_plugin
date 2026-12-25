@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LLM 白名单与主动回复管理</title>
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div class="topbar-main">
+          <div class="brand-mark" aria-hidden="true">
+            <img src="./icon.svg" alt="" />
+          </div>
+          <div>
+            <h1>LLM 白名单与主动回复</h1>
+            <p class="subtitle">集中管理群聊权限、回复概率、自助白名单与跳过规则</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="last-updated" class="muted">尚未加载</span>
+          <button id="refresh-btn" class="btn btn-secondary" type="button">刷新</button>
+        </div>
+      </header>
+
+      <div id="bridge-warning" class="notice notice-error hidden" role="alert">
+        未检测到 AstrBot 插件页面环境。请从 AstrBot WebUI 的插件详情页打开此管理页面。
+      </div>
+
+      <section id="stats-grid" class="stats-grid" aria-label="状态概览"></section>
+
+      <nav class="tabs" aria-label="管理分类">
+        <button class="tab is-active" type="button" data-tab="llm" aria-selected="true">
+          LLM 白名单 <span class="tab-count" id="count-llm">0</span>
+        </button>
+        <button class="tab" type="button" data-tab="reply" aria-selected="false">
+          回复概率 <span class="tab-count" id="count-reply">0</span>
+        </button>
+        <button class="tab" type="button" data-tab="self" aria-selected="false">
+          自助管理 <span class="tab-count" id="count-self">0</span>
+        </button>
+        <button class="tab" type="button" data-tab="regex" aria-selected="false">
+          正则跳过 <span class="tab-count" id="count-regex">0</span>
+        </button>
+      </nav>
+
+      <main>
+        <section class="tab-panel" data-panel="llm">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>拦截与指令设置</h2>
+                <p class="muted">非白名单群聊的普通 LLM 请求会被拦截；被允许的指令仍可执行。</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label class="switch-row" for="allow-command-llm">
+                <span>
+                  <strong>允许指令内调用 LLM</strong>
+                  <small>关闭后，被拦截群聊中的指令触发的 LLM 请求也会被拦截。</small>
+                </span>
+                <input id="allow-command-llm" type="checkbox" class="switch" />
+              </label>
+              <label class="field" for="blocked-reply">
+                <span>拦截提示</span>
+                <input id="blocked-reply" type="text" maxlength="1000" placeholder="留空表示静默拦截" />
+                <small>普通 LLM 聊天被拦截时回复的文字，建议留空避免群内刷屏。</small>
+              </label>
+            </div>
+            <div class="card-foot">
+              <button id="save-llm-config" class="btn btn-primary" type="button">保存拦截设置</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>群聊 LLM 白名单</h2>
+                <p class="muted">只有列表中的群允许普通 LLM 聊天。支持群号、platform:群号 或完整 UMO。</p>
+              </div>
+            </div>
+            <form id="group-form" class="inline-form">
+              <input id="group-id-input" type="text" maxlength="128" placeholder="输入群 ID，例如 123456789" autocomplete="off" />
+              <button class="btn btn-primary" type="submit">添加群</button>
+            </form>
+            <div id="group-list" class="item-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>用户 LLM 白名单</h2>
+                <p class="muted">名单中的用户即使所在群未开放，也可以使用 LLM 聊天与触发主动回复。</p>
+              </div>
+            </div>
+            <form id="llm-user-form" class="inline-form">
+              <input id="llm-user-input" type="text" maxlength="128" placeholder="输入用户 ID" autocomplete="off" />
+              <button class="btn btn-primary" type="submit">添加用户</button>
+            </form>
+            <div id="llm-user-list" class="item-list"></div>
+          </div>
+        </section>
+
+        <section class="tab-panel hidden" data-panel="reply">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>主动回复设置</h2>
+                <p class="muted">总开关只控制主动回复，不影响 LLM 白名单拦截。</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label class="switch-row" for="plugin-enabled">
+                <span>
+                  <strong>开启主动回复</strong>
+                  <small>关闭后不会按概率自动触发群聊回复。</small>
+                </span>
+                <input id="plugin-enabled" type="checkbox" class="switch" />
+              </label>
+              <div class="field">
+                <span>自助开启默认概率</span>
+                <div class="rate-control">
+                  <input id="default-rate-range" type="range" min="0" max="1" step="0.05" value="0.3" />
+                  <input id="default-rate-number" type="number" min="0" max="1" step="any" value="0.3" />
+                </div>
+                <small>自助白名单用户执行开启命令且没有历史或可继承概率时使用。</small>
+              </div>
+            </div>
+            <div class="card-foot">
+              <button id="save-reply-config" class="btn btn-primary" type="button">保存主动回复设置</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>群回复概率</h2>
+                <p class="muted">群内未单独设置的用户会继承该概率。与指令 /设置群回复率 共享数据。</p>
+              </div>
+            </div>
+            <form id="group-rate-form" class="inline-form inline-form-wide">
+              <input id="group-rate-group" type="text" maxlength="128" placeholder="群 ID" autocomplete="off" />
+              <input id="group-rate-value" type="number" min="0" max="1" step="any" value="0.3" aria-label="回复概率" />
+              <button class="btn btn-primary" type="submit">设置群概率</button>
+            </form>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>群 ID</th>
+                    <th>回复概率</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="group-rate-list"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>用户独立回复概率</h2>
+                <p class="muted">按“群 + 用户”单独设置。与指令 /设置用户回复率 及配置项 user_reply_rates 共享数据。</p>
+              </div>
+            </div>
+            <form id="user-rate-form" class="inline-form inline-form-wide">
+              <input id="user-rate-group" type="text" maxlength="128" placeholder="群 ID" autocomplete="off" />
+              <input id="user-rate-user" type="text" maxlength="128" placeholder="用户 ID" autocomplete="off" />
+              <input id="user-rate-value" type="number" min="0" max="1" step="any" value="0.3" aria-label="回复概率" />
+              <button class="btn btn-primary" type="submit">设置用户概率</button>
+            </form>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>群 ID</th>
+                    <th>用户 ID</th>
+                    <th>回复概率</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="user-rate-list"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="tab-panel hidden" data-panel="self">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>自助管理白名单</h2>
+                <p class="muted">名单中的用户可在群聊中使用开启、关闭、设置我的回复等自助指令。与 LLM 用户白名单相互独立。</p>
+              </div>
+            </div>
+            <form id="self-user-form" class="inline-form">
+              <input id="self-user-input" type="text" maxlength="128" placeholder="输入用户 ID" autocomplete="off" />
+              <button class="btn btn-primary" type="submit">加入自助白名单</button>
+            </form>
+            <div id="self-whitelist-list" class="item-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>用户个人回复设置</h2>
+                <p class="muted">白名单用户自行开启或关闭的设置。个人开关优先级最高，关闭后不主动回复。</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>群 ID</th>
+                    <th>用户 ID</th>
+                    <th>个人开关</th>
+                    <th>个人概率</th>
+                    <th>当前生效</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="self-settings-list"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="tab-panel hidden" data-panel="regex">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>跳过主动回复的正则表达式</h2>
+                <p class="muted">每行一条正则，消息文本从开头匹配任意一条时不触发主动回复。保存后实时生效。</p>
+              </div>
+            </div>
+            <label class="field" for="regex-input">
+              <span>正则列表（每行一条）</span>
+              <textarea id="regex-input" rows="10" spellcheck="false" placeholder="^skip&#10;^/.*"></textarea>
+              <small>使用 Python 正则语法。无效正则会在保存时提示具体行号。</small>
+            </label>
+            <div class="card-foot">
+              <button id="save-regex" class="btn btn-primary" type="button">保存正则列表</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-card">
+        <h3 id="modal-title">确认操作</h3>
+        <p id="modal-message"></p>
+        <div class="modal-actions">
+          <button id="modal-cancel" class="btn btn-secondary" type="button">取消</button>
+          <button id="modal-confirm" class="btn btn-danger" type="button">确认</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

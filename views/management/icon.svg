@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="LLM 白名单与主动回复">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#2563eb"/>
+  <path d="M16 20a6 6 0 0 1 6-6h20a6 6 0 0 1 6 6v13a6 6 0 0 1-6 6H30l-8.5 7v-7H22a6 6 0 0 1-6-6V20Z" fill="#ffffff"/>
+  <path d="M23.5 25.5h17M23.5 31h11" stroke="#2563eb" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="45.5" cy="44.5" r="9.5" fill="#16a34a" stroke="#ffffff" stroke-width="2.5"/>
+  <path d="m41.5 44.7 2.8 2.8 5.2-5.4" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

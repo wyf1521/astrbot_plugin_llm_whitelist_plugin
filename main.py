@@ -9,6 +9,33 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
 
+try:
+    from astrbot.api.web import error_response, json_response, request
+except ImportError:
+    try:
+        from quart import jsonify
+        from quart import request as _quart_request
+
+        class _LegacyRequestProxy:
+            async def json(self, default=None):
+                data = await _quart_request.get_json(silent=True)
+                if data is None:
+                    return {} if default is None else default
+                return data
+
+        request = _LegacyRequestProxy()
+
+        def json_response(payload):
+            return jsonify(payload)
+
+        def error_response(message, status_code=400):
+            return jsonify({"error": message}), status_code
+
+    except ImportError:
+        error_response = None
+        json_response = None
+        request = None
+
 PLUGIN_NAME = "astrbot_plugin_llm_whitelist_plugin"
 DEFAULT_SELF_RATE = 0.3
 PLUGIN_MARK_BLOCKED = "astrbot_plugin_group_llm_guard_blocked"
@@ -25,6 +52,7 @@ class LLMWhitelistReplyPlugin(Star):
         self._skip_patterns = []
         self.state = self._load_state()
         self._migrate_user_rates()
+        self._register_web_apis()
 
     # ---------- 数据与配置 ----------
 
@@ -878,6 +906,297 @@ LLM 白名单管理（管理员，/groupllm 或 /群llm）：
 
         conversation = await self._get_current_conversation(event)
         yield event.request_llm(prompt=text, conversation=conversation)
+
+    # ---------- 插件 WebUI 后端 API ----------
+
+    def _register_web_apis(self):
+        register = getattr(self.context, "register_web_api", None)
+        if (
+            not callable(register)
+            or request is None
+            or json_response is None
+            or error_response is None
+        ):
+            logger.info("LLM 白名单与主动回复插件：当前环境不支持插件 WebUI，已跳过页面接口注册")
+            return
+        try:
+            register(
+                f"/{PLUGIN_NAME}/state",
+                self.api_get_state,
+                ["GET"],
+                "获取 LLM 白名单与主动回复管理面板状态",
+            )
+            register(
+                f"/{PLUGIN_NAME}/action",
+                self.api_action,
+                ["POST"],
+                "执行 LLM 白名单与主动回复管理面板操作",
+            )
+        except Exception:
+            logger.error(f"LLM 白名单与主动回复插件：注册 WebUI 接口失败\n{traceback.format_exc()}")
+
+    def _regex_list(self):
+        raw = self.config.get("regex_commands", [])
+        if isinstance(raw, dict):
+            raw = list(raw.values())
+        if not isinstance(raw, list):
+            return []
+        return [str(item).strip() for item in raw if isinstance(item, str) and str(item).strip()]
+
+    def _build_web_state(self):
+        user_rate_map = self._user_rate_map()
+        group_rates = [
+            {"group_id": group_id, "rate": rate}
+            for group_id, rate in sorted(self.state["groups"].items(), key=lambda item: str(item[0]))
+        ]
+        user_rates = [
+            {"group_id": group_id, "user_id": user_id, "rate": rate}
+            for group_id, users in sorted(user_rate_map.items(), key=lambda item: str(item[0]))
+            for user_id, rate in sorted(users.items(), key=lambda item: str(item[0]))
+        ]
+        self_settings = []
+        for group_id, users in sorted(self.state["self"].items(), key=lambda item: str(item[0])):
+            for user_id, entry in sorted(users.items(), key=lambda item: str(item[0])):
+                self_settings.append(
+                    {
+                        "group_id": group_id,
+                        "user_id": user_id,
+                        "enabled": bool(entry.get("enabled")),
+                        "rate": entry.get("rate", 0.0),
+                        "effective_rate": self._resolve_rate(group_id, user_id),
+                    }
+                )
+        return {
+            "llm": {
+                "enabled_groups": sorted(self._enabled_groups()),
+                "enabled_users": sorted(self._enabled_users()),
+                "allow_command_llm": self._allow_command_llm(),
+                "blocked_reply": str(self.config.get("blocked_reply", "") or ""),
+            },
+            "reply": {
+                "plugin_enabled": self.plugin_enabled,
+                "self_enable_default_rate": self._default_self_rate(),
+                "group_rates": group_rates,
+                "user_rates": user_rates,
+                "self_whitelist": sorted(self._self_whitelist()),
+                "self_settings": self_settings,
+                "regex_commands": self._regex_list(),
+            },
+        }
+
+    async def api_get_state(self):
+        return json_response({"ok": True, "state": self._build_web_state()})
+
+    async def api_action(self):
+        try:
+            payload = await request.json(default={})
+            if not isinstance(payload, dict):
+                raise ValueError("请求体必须为 JSON 对象")
+            action = payload.get("action")
+            if not isinstance(action, str) or not action.strip():
+                raise ValueError("缺少操作类型")
+            message = self._apply_web_action(action.strip(), payload)
+            return json_response(
+                {
+                    "ok": True,
+                    "message": message,
+                    "state": self._build_web_state(),
+                }
+            )
+        except ValueError as exc:
+            return error_response(str(exc), status_code=400)
+        except Exception:
+            logger.error(f"LLM 白名单与主动回复插件：WebUI 操作失败\n{traceback.format_exc()}")
+            return error_response("操作失败，请查看 AstrBot 日志", status_code=500)
+
+    @staticmethod
+    def _web_require_id(payload, key, label):
+        value = payload.get(key)
+        if not isinstance(value, str):
+            raise ValueError(f"{label}不能为空")
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{label}不能为空")
+        if len(value) > 128 or any(ch.isspace() for ch in value):
+            raise ValueError(f"{label}格式无效")
+        return value
+
+    def _web_require_rate(self, payload, key="rate"):
+        rate = self._to_rate(payload.get(key))
+        if rate is None:
+            raise ValueError("概率必须是 0 到 1 之间的数字")
+        return rate
+
+    @staticmethod
+    def _web_require_bool(payload, key, label):
+        value = payload.get(key)
+        if not isinstance(value, bool):
+            raise ValueError(f"{label}必须为布尔值")
+        return value
+
+    @staticmethod
+    def _web_optional_text(payload, key, label, max_length):
+        value = payload.get(key, "")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ValueError(f"{label}必须为文本")
+        value = value.strip()
+        if len(value) > max_length:
+            raise ValueError(f"{label}长度不能超过 {max_length} 个字符")
+        return value
+
+    def _clear_self_setting(self, group_id, user_id):
+        users = self.state["self"].get(group_id, {})
+        removed = users.pop(user_id, None) is not None
+        if not users:
+            self.state["self"].pop(group_id, None)
+        return removed
+
+    def _apply_web_action(self, action, payload):
+        if action == "set_llm_config":
+            allow = self._web_require_bool(payload, "allow_command_llm", "允许指令内调用 LLM")
+            blocked_reply = self._web_optional_text(payload, "blocked_reply", "拦截提示", 1000)
+            self.config["allow_command_llm"] = allow
+            self.config["blocked_reply"] = blocked_reply
+            self._save_config()
+            return "LLM 拦截设置已保存"
+
+        if action == "add_group_llm":
+            group_id = self._web_require_id(payload, "group_id", "群ID")
+            groups = self._enabled_groups()
+            if group_id in groups:
+                return f"群 {group_id} 已在 LLM 白名单中"
+            groups.append(group_id)
+            self._set_enabled_groups(groups)
+            return f"已将群 {group_id} 加入 LLM 白名单"
+
+        if action == "remove_group_llm":
+            group_id = self._web_require_id(payload, "group_id", "群ID")
+            groups = self._enabled_groups()
+            if group_id not in groups:
+                return f"群 {group_id} 不在 LLM 白名单中"
+            self._set_enabled_groups([gid for gid in groups if gid != group_id])
+            return f"已将群 {group_id} 移出 LLM 白名单"
+
+        if action == "add_user_llm":
+            user_id = self._web_require_id(payload, "user_id", "用户ID")
+            users = self._enabled_users()
+            if user_id in users:
+                return f"用户 {user_id} 已在 LLM 白名单中"
+            users.append(user_id)
+            self._set_enabled_users(users)
+            return f"已将用户 {user_id} 加入 LLM 白名单"
+
+        if action == "remove_user_llm":
+            user_id = self._web_require_id(payload, "user_id", "用户ID")
+            users = self._enabled_users()
+            if user_id not in users:
+                return f"用户 {user_id} 不在 LLM 白名单中"
+            self._set_enabled_users([uid for uid in users if uid != user_id])
+            return f"已将用户 {user_id} 移出 LLM 白名单"
+
+        if action == "set_reply_config":
+            enabled = self._web_require_bool(payload, "plugin_enabled", "主动回复开关")
+            default_rate = self._web_require_rate(payload, "self_enable_default_rate")
+            self.config["plugin_enabled"] = enabled
+            self.config["self_enable_default_rate"] = default_rate
+            self._save_config()
+            return "主动回复设置已保存"
+
+        if action == "set_group_rate":
+            group_id = self._web_require_id(payload, "group_id", "群ID")
+            rate = self._web_require_rate(payload)
+            self.state["groups"][group_id] = rate
+            self._save_state()
+            return f"已设置群 {group_id} 的回复概率为 {rate}"
+
+        if action == "delete_group_rate":
+            group_id = self._web_require_id(payload, "group_id", "群ID")
+            if group_id not in self.state["groups"]:
+                return f"群 {group_id} 未设置回复概率"
+            del self.state["groups"][group_id]
+            self._save_state()
+            return f"已删除群 {group_id} 的回复概率设置"
+
+        if action == "set_user_rate":
+            group_id = self._web_require_id(payload, "group_id", "群ID")
+            user_id = self._web_require_id(payload, "user_id", "用户ID")
+            rate = self._web_require_rate(payload)
+            self._set_user_rate(group_id, user_id, rate)
+            cleared = self._clear_self_setting(group_id, user_id)
+            if cleared:
+                self._save_state()
+                return f"已设置群 {group_id} 用户 {user_id} 的回复概率为 {rate}，并清除该用户的个人设置"
+            return f"已设置群 {group_id} 用户 {user_id} 的回复概率为 {rate}"
+
+        if action == "delete_user_rate":
+            group_id = self._web_require_id(payload, "group_id", "群ID")
+            user_id = self._web_require_id(payload, "user_id", "用户ID")
+            removed = self._remove_user_rate(group_id, user_id)
+            cleared = self._clear_self_setting(group_id, user_id)
+            if cleared:
+                self._save_state()
+            if not removed and not cleared:
+                return "未找到该用户的回复概率或个人设置"
+            return f"已移除群 {group_id} 用户 {user_id} 的回复概率及个人设置"
+
+        if action == "add_self_whitelist":
+            user_id = self._web_require_id(payload, "user_id", "用户ID")
+            whitelist = self._self_whitelist()
+            if user_id in whitelist:
+                return f"用户 {user_id} 已在自助管理白名单中"
+            whitelist.append(user_id)
+            self.config["whitelist"] = whitelist
+            self._save_config()
+            return f"已将用户 {user_id} 加入自助管理白名单"
+
+        if action == "remove_self_whitelist":
+            user_id = self._web_require_id(payload, "user_id", "用户ID")
+            whitelist = self._self_whitelist()
+            if user_id not in whitelist:
+                return f"用户 {user_id} 不在自助管理白名单中"
+            whitelist.remove(user_id)
+            self.config["whitelist"] = whitelist
+            self._save_config()
+            return f"已将用户 {user_id} 移出自助管理白名单"
+
+        if action == "delete_self_setting":
+            group_id = self._web_require_id(payload, "group_id", "群ID")
+            user_id = self._web_require_id(payload, "user_id", "用户ID")
+            if not self._clear_self_setting(group_id, user_id):
+                return "未找到该用户的个人回复设置"
+            self._save_state()
+            return f"已重置群 {group_id} 用户 {user_id} 的个人回复设置"
+
+        if action == "set_regex":
+            raw_patterns = payload.get("patterns")
+            if not isinstance(raw_patterns, list):
+                raise ValueError("正则表达式列表格式无效")
+            cleaned = []
+            seen = set()
+            for index, item in enumerate(raw_patterns):
+                if not isinstance(item, str):
+                    raise ValueError(f"第 {index + 1} 行正则表达式必须为文本")
+                pattern = item.strip()
+                if not pattern:
+                    continue
+                if len(pattern) > 500:
+                    raise ValueError(f"第 {index + 1} 行正则表达式过长")
+                try:
+                    re.compile(pattern)
+                except re.error as exc:
+                    raise ValueError(f"第 {index + 1} 行正则表达式无效：{exc}")
+                if pattern not in seen:
+                    seen.add(pattern)
+                    cleaned.append(pattern)
+            self.config["regex_commands"] = cleaned
+            self._skip_cache_key = None
+            self._skip_patterns = []
+            self._save_config()
+            return f"已保存 {len(cleaned)} 条正则表达式"
+
+        raise ValueError(f"未知操作：{action}")
 
     async def terminate(self) -> None:
         logger.info("LLMWhitelistReplyPlugin terminated.")

@@ -3,10 +3,15 @@ display_name: 群聊 LLM 白名单与主动回复
 desc: 白名单控制群聊和用户的 LLM 使用权限，并支持按概率触发群聊主动回复及白名单用户自助管理。
 short_desc: 群聊 LLM 白名单与主动回复概率管理。
 help: 输入 /groupllm 查看群聊 LLM 白名单管理，输入 /主动回复帮助 查看主动回复相关指令。
-version: v2.1.0
+version: v2.2.0
 author: wyf1521、cgefw
 repo: https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
 astrbot_version: ">=4.16,<5"
+views:
+  - name: management
+    target: plugin_page
+    title: 管理面板
+    icon: views/management/icon.svg
 support_platforms:
   - aiocqhttp
   - qq_official
