@@ -1,12 +1,20 @@
-# 群聊 LLM 白名单
+# 群聊 LLM 白名单与主动回复
 
-本项目是根据[cgefw/astrbot_plugin_group_llm_guard](https://github.com/cgefw/astrbot_plugin_group_llm_guard)修改的，原项目是黑名单功能，我改成了白名单群组+白名单用户无视群组。
+本项目由群聊 LLM 白名单插件与主动回复概率插件合并而成。白名单部分基于 [cgefw/astrbot_plugin_group_llm_guard](https://github.com/cgefw/astrbot_plugin_group_llm_guard) 修改，原项目是黑名单功能，现改为白名单群组 + 白名单用户；同时集成按概率触发群聊主动回复的功能。
 
-这个 AstrBot 插件采用**白名单模式**控制群聊的 LLM 聊天权限：只有白名单中的群或用户才允许使用 LLM，其余一律拦截。同时保留 `/` 指令。
+## 功能
+
+- **LLM 白名单**：只允许白名单中的群或用户使用 LLM，其余群聊的普通 LLM 聊天一律拦截，同时保留 `/` 指令。
+- **主动回复概率**：管理员可为群聊或特定用户设置主动回复概率，按概率触发群聊主动回复。
+- **自助管理**：自助管理白名单中的用户可在群聊里开启、关闭自己的主动回复并设置回复概率。
+- **正则跳过**：可配置正则表达式，匹配的消息不触发主动回复。
+- **列表与开关**：支持查询全部回复概率、查看白名单、开关主动回复。
+
+> 合并后只需安装本插件即可，不要同时启用旧的 `astrbot_plugin_llm_whitelist_plugin` 与 `astrbot_plugin_reply_probability`，避免重复拦截或重复触发。
 
 ## 安装
 
-在 AstrBot 插件管理里通过 GitHub 仓库安装：
+在 AstrBot 插件管理中通过 GitHub 仓库安装：
 
 ```text
 https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
@@ -14,44 +22,100 @@ https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
 
 也可以手动把仓库克隆到 AstrBot 的 `data/plugins/` 下，然后在 WebUI 重载插件。
 
-## 用法
+## 使用
 
-群内管理员可以使用：
+### LLM 白名单管理（管理员）
 
-```text
-/groupllm on        # 将当前群加入白名单，允许 LLM 聊天
-/groupllm off       # 将当前群移出白名单，禁止 LLM 聊天
-/groupllm status    # 查看当前群的 LLM 聊天状态
-/groupllm list      # 列出白名单中的所有群
-```
-
-也可以指定群号：
+群内管理员可以使用 `/groupllm`（别名 `/群llm`、`/gllm`）：
 
 ```text
-/groupllm on 123456789
-/groupllm off 123456789
-/groupllm status 123456789
+/groupllm on [群ID]        # 将当前群或指定群加入白名单，允许 LLM 聊天
+/groupllm off [群ID]       # 将当前群或指定群移出白名单，禁止 LLM 聊天
+/groupllm status [群ID]    # 查看当前群或指定群的 LLM 聊天状态
+/groupllm list             # 列出白名单中的所有群
+/groupllm useron <用户ID>  # 将用户加入用户白名单，可无视群限制使用 LLM
+/groupllm useroff <用户ID> # 将用户移出用户白名单
+/groupllm userlist         # 列出用户白名单
 ```
 
-### 用户白名单
-
-即使群不在白名单中，白名单用户仍然可以正常使用 LLM：
+### 主动回复管理（管理员）
 
 ```text
-/groupllm useron <用户ID>    # 将用户加入白名单
-/groupllm useroff <用户ID>   # 将用户移出白名单
-/groupllm userlist            # 列出用户白名单
+/设置群回复率 <群ID> <概率>           # 设置群聊的主动回复概率（0 到 1）
+/设置用户回复率 <群ID> <用户ID> <概率> # 设置群内某用户的回复概率，并清除其个人设置
+/移除用户回复率 <群ID> <用户ID>       # 移除某用户的回复概率及其个人设置
+/删除群回复率 <群ID>                  # 删除群聊的回复概率设置，用户单独设置保留
+/开启主动回复                         # 开启主动回复开关
+/关闭主动回复                         # 关闭主动回复开关，LLM 白名单拦截仍然生效
+/白名单添加 <用户ID>                  # 允许该用户自助管理自己的主动回复
+/白名单移除 <用户ID>                  # 取消该用户的自助管理权限
+/白名单列表                           # 查看自助管理白名单
+/主动回复列表                         # 查看所有回复概率设置
 ```
 
-白名单为空时，所有群的 LLM 聊天均被拦截。`/help`、`/reset` 和其他插件指令仍会走 AstrBot 原本的指令流程。
+### 所有用户可用
+
+```text
+/主动回复帮助  # 显示完整帮助
+/获取群ID      # 获取当前群 ID 和发送者用户 ID
+```
+
+### 自助管理白名单用户可用
+
+仅影响自己在当前群的设置：
+
+```text
+/我的回复状态        # 查看主动回复开关、当前群 LLM 权限、群/用户 ID 及本群状态
+/开启我的回复        # 在当前群开启自己的主动回复
+/关闭我的回复        # 在当前群关闭自己的主动回复
+/设置我的回复率 <概率> # 设置自己在当前群的回复概率并开启；设置为 0 时视为关闭
+```
+
+注意：这里的“主动回复自助管理白名单”（配置项 `whitelist`）与“允许 LLM 聊天的用户白名单”（配置项 `enabled_user_ids`）是两个不同的概念。
+
+## 生效规则
+
+### LLM 聊天权限
+
+按以下顺序判断，任一满足即放行：
+
+1. 群在白名单 `enabled_group_ids` 中
+2. 用户在白名单 `enabled_user_ids` 中
+3. 开启了 `allow_command_llm` 且当前为指令消息
+
+都不满足时，普通 LLM 请求会被拦截；配置了 `blocked_reply` 会回复提示，并停止事件传播。
+
+### 主动回复概率
+
+1. 自助管理白名单用户的个人设置（开启则使用个人概率，关闭则不主动回复）
+2. 管理员设置的用户回复概率
+3. 群回复概率
+4. 未设置则不主动回复
+
+管理员执行 `/设置用户回复率` 或 `/移除用户回复率` 时会清除该用户在对应群的个人设置，确保管理员设置立即生效。
+
+主动回复仅在 `plugin_enabled` 开启、消息未触发唤醒/指令、且该群聊或用户有 LLM 权限时才会触发。主动回复产生的 LLM 请求同样受白名单钩子校验。
 
 ## 配置
 
 - `enabled_group_ids`: 白名单群号列表。只有在此列表中的群才允许使用 LLM。可填 `group_id`、`platform:group_id`、`platform_id:group_id` 或完整 UMO。留空则所有群都被拦截。
-- `enabled_user_ids`: 用户白名单。即使所在群不在群白名单中，白名单用户也可正常使用 LLM。可填 `user_id` 或 `platform:user_id`。
+- `enabled_user_ids`: 用户 LLM 白名单。即使所在群不在群白名单中，白名单用户也可正常使用 LLM。可填 `user_id` 或 `platform:user_id`。
 - `allow_command_llm`: 默认开启。开启时，指令触发的 LLM 请求会被放行。
 - `blocked_reply`: 默认空字符串，表示静默拦截。填入文字后，拦截普通 LLM 聊天时会回复这段提示。
+- `plugin_enabled`: 主动回复开关，默认开启。关闭后不影响 LLM 白名单拦截。
+- `whitelist`: 主动回复自助管理白名单（用户 ID 列表）。
+- `self_enable_default_rate`: 自助开启主动回复时没有历史概率也没有可继承概率时使用的默认概率，默认 0.3。
+- `regex_commands`: 正则表达式列表，消息文本从头匹配任一正则时不触发主动回复，保存后实时生效，无需重载。
 
-## 说明
+## 数据存储
 
-插件通过 `on_llm_request` 钩子拦截非白名单群聊的非指令 LLM 请求。拦截判断优先级：群白名单 > 用户白名单 > 指令放行。它不会调用 `event.stop_event()` 去提前终止普通消息事件，因此不会把 `/` 指令一并关掉。
+回复概率与自助设置保存在 `data/plugin_data/astrbot_plugin_llm_whitelist_plugin/state.json`，写入采用临时文件替换避免损坏。数据文件损坏时会自动备份为 `state.json.bak`。
+
+如果配置中仍存在旧版的 `active_reply_rates` 字段，加载时会自动迁移到数据文件并移除该字段。
+
+## 注意事项
+
+- 数据按群 ID 和用户 ID 存储；如果同时接入多个平台且不同平台的群号或用户号重复，对应设置会互相覆盖。
+- 移出自助管理白名单不会自动清除该用户已有的个人回复设置，需要时用 `/移除用户回复率 <群ID> <用户ID>` 清除。
+- 被 LLM 白名单拦截的群聊不会触发主动回复；需要允许某群主动回复时，先用 `/groupllm on [群ID]` 将其加入 LLM 白名单，或把目标用户加入 `enabled_user_ids`。
+- 管理员如需使用自助管理命令，需先把自己的用户 ID 加入 `whitelist`。

@@ -1,38 +1,196 @@
-from __future__ import annotations
+import json
+import os
+import random
+import re
+import traceback
 
-from astrbot.api import AstrBotConfig, logger
+from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
-from astrbot.api.star import Context, Star
+from astrbot.api.star import Context, Star, StarTools
 
-
+PLUGIN_NAME = "astrbot_plugin_llm_whitelist_plugin"
+DEFAULT_SELF_RATE = 0.3
 PLUGIN_MARK_BLOCKED = "astrbot_plugin_group_llm_guard_blocked"
 COMMAND_FILTER_CLASS_NAMES = {"CommandFilter", "CommandGroupFilter"}
 
 
-class GroupLLMGuard(Star):
-    def __init__(self, context: Context, config: AstrBotConfig):
+class LLMWhitelistReplyPlugin(Star):
+    def __init__(self, context: Context, config: dict):
         super().__init__(context)
         self.config = config
+        self.state_path = self._init_state_path()
+        self._skip_cache_key = None
+        self._skip_patterns = []
+        self.state = self._load_state()
+
+    # ---------- 数据与配置 ----------
+
+    def _init_state_path(self):
+        try:
+            try:
+                data_dir = StarTools.get_data_dir(PLUGIN_NAME)
+            except TypeError:
+                data_dir = StarTools.get_data_dir()
+        except Exception:
+            logger.error(f"LLM 白名单与主动回复插件：获取插件数据目录失败，数据将无法持久化\n{traceback.format_exc()}")
+            return None
+        return os.path.join(str(data_dir), "state.json")
+
+    def _save_config(self):
+        try:
+            self.config.save_config()
+        except Exception:
+            logger.error(f"LLM 白名单与主动回复插件：保存配置失败\n{traceback.format_exc()}")
+
+    @staticmethod
+    def _to_rate(value):
+        if isinstance(value, bool):
+            return None
+        try:
+            rate = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not 0 <= rate <= 1:
+            return None
+        return rate
+
+    def _clean_rate_map(self, raw):
+        result = {}
+        if not isinstance(raw, dict):
+            return result
+        for key, value in raw.items():
+            key = str(key).strip()
+            if not key or key == "*":
+                continue
+            rate = self._to_rate(value)
+            if rate is not None:
+                result[key] = rate
+        return result
+
+    def _clean_user_map(self, raw):
+        result = {}
+        if not isinstance(raw, dict):
+            return result
+        for group_id, users in raw.items():
+            group_id = str(group_id).strip()
+            if not group_id or group_id == "*":
+                continue
+            cleaned = self._clean_rate_map(users)
+            if cleaned:
+                result[group_id] = cleaned
+        return result
+
+    def _clean_self_map(self, raw):
+        result = {}
+        if not isinstance(raw, dict):
+            return result
+        for group_id, users in raw.items():
+            group_id = str(group_id).strip()
+            if not group_id or group_id == "*" or not isinstance(users, dict):
+                continue
+            for user_id, entry in users.items():
+                user_id = str(user_id).strip()
+                if not user_id or user_id == "*" or not isinstance(entry, dict):
+                    continue
+                rate = self._to_rate(entry.get("rate"))
+                if rate is None:
+                    continue
+                result.setdefault(group_id, {})[user_id] = {
+                    "enabled": bool(entry.get("enabled", False)) and rate > 0,
+                    "rate": rate,
+                }
+        return result
+
+    def _get_skip_patterns(self):
+        raw = self.config.get("regex_commands", [])
+        if isinstance(raw, dict):
+            raw = list(raw.values())
+        if not isinstance(raw, list):
+            raw = []
+        key = tuple(str(item) for item in raw)
+        if key == self._skip_cache_key:
+            return self._skip_patterns
+        patterns = []
+        for item in raw:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            try:
+                patterns.append(re.compile(item))
+            except re.error:
+                logger.warning(f"LLM 白名单与主动回复插件：无效的正则表达式 {item!r}，已忽略")
+        self._skip_cache_key = key
+        self._skip_patterns = patterns
+        return patterns
+
+    def _load_state(self):
+        state = {"groups": {}, "users": {}, "self": {}}
+        if self.state_path and os.path.exists(self.state_path):
+            try:
+                with open(self.state_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    state["groups"] = self._clean_rate_map(data.get("groups"))
+                    state["users"] = self._clean_user_map(data.get("users"))
+                    state["self"] = self._clean_self_map(data.get("self"))
+            except Exception:
+                logger.error(f"LLM 白名单与主动回复插件：读取数据文件失败，已备份为 .bak\n{traceback.format_exc()}")
+                try:
+                    os.replace(self.state_path, self.state_path + ".bak")
+                except OSError:
+                    pass
+
+        legacy = self.config.get("active_reply_rates")
+        if isinstance(legacy, dict):
+            migrated = False
+            for group_id, rate in self._clean_rate_map(legacy.get("groups")).items():
+                if group_id not in state["groups"]:
+                    state["groups"][group_id] = rate
+                    migrated = True
+            for group_id, users in self._clean_user_map(legacy.get("users")).items():
+                for user_id, rate in users.items():
+                    if user_id not in state["users"].get(group_id, {}):
+                        state["users"].setdefault(group_id, {})[user_id] = rate
+                        migrated = True
+            if migrated:
+                self._save_state(state)
+            self.config.pop("active_reply_rates", None)
+            self._save_config()
+
+        return state
+
+    def _save_state(self, state=None):
+        if not self.state_path:
+            return
+        data = self.state if state is None else state
+        try:
+            os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+            tmp_path = self.state_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, self.state_path)
+        except Exception:
+            logger.error(f"LLM 白名单与主动回复插件：保存数据失败\n{traceback.format_exc()}")
+
+    @property
+    def plugin_enabled(self):
+        return bool(self.config.get("plugin_enabled", True))
+
+    def _default_self_rate(self):
+        rate = self._to_rate(self.config.get("self_enable_default_rate", DEFAULT_SELF_RATE))
+        return DEFAULT_SELF_RATE if rate is None else rate
+
+    # ---------- 群聊 / 用户 LLM 白名单 ----------
 
     @filter.on_llm_request(priority=10_000)
     async def block_group_llm_chat(
         self, event: AstrMessageEvent, req: ProviderRequest
     ) -> None:
-        """Block LLM requests from groups NOT in the whitelist, unless the user is in the user whitelist, or they come from commands."""
+        """拦截非白名单群聊的 LLM 请求，白名单用户与允许的指令除外。"""
         group_id = self._group_id(event)
         if not group_id:
             return
-
-        # 群在白名单中，放行
-        if self._is_group_enabled(event, group_id):
-            return
-
-        # 用户在白名单中，即使群不在白名单也放行
-        if self._is_user_enabled(event):
-            return
-
-        if self._allow_command_llm() and self._is_command_event(event):
+        if self._is_llm_allowed(event):
             return
 
         event.set_extra(PLUGIN_MARK_BLOCKED, True)
@@ -148,15 +306,15 @@ class GroupLLMGuard(Star):
 
         yield event.plain_result("允许 LLM 聊天的用户（白名单）：\n" + "\n".join(enabled_users))
 
-    def _enabled_groups(self) -> list[str]:
+    def _enabled_groups(self):
         groups = self.config.get("enabled_group_ids", [])
         if not isinstance(groups, list):
             return []
         return [str(group).strip() for group in groups if str(group).strip()]
 
-    def _set_enabled_groups(self, groups: list[str]) -> None:
-        seen: set[str] = set()
-        normalized_groups: list[str] = []
+    def _set_enabled_groups(self, groups):
+        seen = set()
+        normalized_groups = []
         for group in groups:
             normalized = str(group).strip()
             if normalized and normalized not in seen:
@@ -164,17 +322,17 @@ class GroupLLMGuard(Star):
                 seen.add(normalized)
 
         self.config["enabled_group_ids"] = normalized_groups
-        self.config.save_config()
+        self._save_config()
 
-    def _enabled_users(self) -> list[str]:
+    def _enabled_users(self):
         users = self.config.get("enabled_user_ids", [])
         if not isinstance(users, list):
             return []
         return [str(user).strip() for user in users if str(user).strip()]
 
-    def _set_enabled_users(self, users: list[str]) -> None:
-        seen: set[str] = set()
-        normalized_users: list[str] = []
+    def _set_enabled_users(self, users):
+        seen = set()
+        normalized_users = []
         for user in users:
             normalized = str(user).strip()
             if normalized and normalized not in seen:
@@ -182,7 +340,19 @@ class GroupLLMGuard(Star):
                 seen.add(normalized)
 
         self.config["enabled_user_ids"] = normalized_users
-        self.config.save_config()
+        self._save_config()
+
+    def _is_llm_allowed(self, event: AstrMessageEvent) -> bool:
+        group_id = self._group_id(event)
+        if not group_id:
+            return True
+        if self._is_group_enabled(event, group_id):
+            return True
+        if self._is_user_enabled(event):
+            return True
+        if self._allow_command_llm() and self._is_command_event(event):
+            return True
+        return False
 
     def _is_user_enabled(self, event: AstrMessageEvent) -> bool:
         user_id = self._user_id(event)
@@ -230,5 +400,407 @@ class GroupLLMGuard(Star):
                     return True
         return False
 
+    # ---------- 主动回复概率 ----------
+
+    def _self_whitelist(self):
+        raw = self.config.get("whitelist", [])
+        if not isinstance(raw, list):
+            return []
+        result = []
+        for item in raw:
+            user_id = str(item).strip()
+            if user_id and user_id not in result:
+                result.append(user_id)
+        return result
+
+    def _self_context(self, event):
+        group_id = str(event.get_group_id() or "").strip()
+        user_id = str(event.get_sender_id() or "").strip()
+        if not group_id:
+            return None, None, "请在群聊中使用该命令。"
+        if not user_id:
+            return None, None, "无法获取你的用户ID。"
+        if user_id not in self._self_whitelist():
+            return None, None, "你不在自助管理白名单中，无法使用该命令。"
+        return group_id, user_id, None
+
+    def _inherited_rate(self, group_id, user_id):
+        users = self.state["users"].get(group_id, {})
+        if user_id in users:
+            return users[user_id]
+        return self.state["groups"].get(group_id, 0.0)
+
+    def _resolve_rate(self, group_id, user_id):
+        entry = self.state["self"].get(group_id, {}).get(user_id)
+        if entry is not None:
+            return entry["rate"] if entry.get("enabled") else 0.0
+        return self._inherited_rate(group_id, user_id)
+
+    def _describe_user_state(self, group_id, user_id):
+        entry = self.state["self"].get(group_id, {}).get(user_id)
+        if entry is not None:
+            if entry.get("enabled"):
+                return f"已开启（个人概率 {entry['rate']}）"
+            if entry["rate"] > 0:
+                return f"已关闭（个人开关优先于群设置，重新开启后概率为 {entry['rate']}）"
+            return "已关闭（个人概率 0，重新开启将继承群设置或使用默认概率）"
+        users = self.state["users"].get(group_id, {})
+        if user_id in users:
+            return f"未单独开关，当前使用管理员设置的概率 {users[user_id]}"
+        if group_id in self.state["groups"]:
+            return f"未单独开关，当前继承群回复概率 {self.state['groups'][group_id]}"
+        return "未设置任何回复概率（不会主动回复）"
+
+    async def _get_current_conversation(self, event):
+        try:
+            curr_cid = await self.context.conversation_manager.get_curr_conversation_id(
+                event.unified_msg_origin
+            )
+            if not curr_cid:
+                return None
+            return await self.context.conversation_manager.get_conversation(
+                event.unified_msg_origin, curr_cid
+            )
+        except Exception as e:
+            logger.warning(f"LLM 白名单与主动回复插件：获取当前会话失败，将按新会话处理: {e}")
+            return None
+
+    @filter.command("设置群回复率")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def set_group_reply_rate(self, event: AstrMessageEvent, 群ID: str, 概率: float):
+        """设置指定群聊的主动回复概率。"""
+        group_id = str(群ID).strip()
+        rate = self._to_rate(概率)
+        if not group_id:
+            yield event.plain_result("群ID不能为空")
+            return
+        if rate is None:
+            yield event.plain_result("概率必须在0到1之间")
+            return
+        self.state["groups"][group_id] = rate
+        self._save_state()
+        yield event.plain_result(f"已设置群 {group_id} 的回复概率为 {rate}")
+
+    @filter.command("设置用户回复率")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def set_user_reply_rate(self, event: AstrMessageEvent, 群ID: str, 用户ID: str, 概率: float):
+        """设置指定群聊中某个用户的主动回复概率。"""
+        group_id = str(群ID).strip()
+        user_id = str(用户ID).strip()
+        rate = self._to_rate(概率)
+        if not group_id or not user_id:
+            yield event.plain_result("群ID和用户ID不能为空")
+            return
+        if rate is None:
+            yield event.plain_result("概率必须在0到1之间")
+            return
+        self.state["users"].setdefault(group_id, {})[user_id] = rate
+        had_self = self.state["self"].get(group_id, {}).pop(user_id, None) is not None
+        if not self.state["self"].get(group_id):
+            self.state["self"].pop(group_id, None)
+        self._save_state()
+        msg = f"已设置群 {group_id} 中用户 {user_id} 的回复概率为 {rate}"
+        if had_self:
+            msg += "，并已清除该用户的个人设置"
+        yield event.plain_result(msg)
+
+    @filter.command("移除用户回复率")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def remove_user_reply_rate(self, event: AstrMessageEvent, 群ID: str, 用户ID: str):
+        """移除某个用户的回复概率及其个人设置。"""
+        group_id = str(群ID).strip()
+        user_id = str(用户ID).strip()
+        removed = False
+        users = self.state["users"].get(group_id, {})
+        if user_id in users:
+            del users[user_id]
+            removed = True
+            if not users:
+                self.state["users"].pop(group_id, None)
+        self_users = self.state["self"].get(group_id, {})
+        if user_id in self_users:
+            del self_users[user_id]
+            removed = True
+            if not self_users:
+                self.state["self"].pop(group_id, None)
+        if not removed:
+            yield event.plain_result("未找到该用户的回复概率设置")
+            return
+        self._save_state()
+        yield event.plain_result(f"已移除群 {group_id} 中用户 {user_id} 的回复概率及个人设置")
+
+    @filter.command("删除群回复率")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def delete_group_reply_rate(self, event: AstrMessageEvent, 群ID: str):
+        """删除指定群聊的回复概率设置。"""
+        group_id = str(群ID).strip()
+        if group_id not in self.state["groups"]:
+            yield event.plain_result("未找到该群的回复概率设置")
+            return
+        del self.state["groups"][group_id]
+        self._save_state()
+        yield event.plain_result(f"已删除群 {group_id} 的回复概率设置，该群下用户单独设置仍然保留")
+
+    @filter.command("主动回复列表")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def list_reply_rates(self, event: AstrMessageEvent):
+        """查看全部回复概率设置。"""
+        lines = ["群回复概率："]
+        if self.state["groups"]:
+            lines.extend(f"群 {group_id}：{rate}" for group_id, rate in self.state["groups"].items())
+        else:
+            lines.append("未设置")
+
+        lines.append("")
+        lines.append("管理员设置的用户回复概率：")
+        user_lines = [
+            f"群 {group_id} 用户 {user_id}：{rate}"
+            for group_id, users in self.state["users"].items()
+            for user_id, rate in users.items()
+        ]
+        lines.extend(user_lines or ["未设置"])
+
+        lines.append("")
+        lines.append("白名单用户自助设置：")
+        self_lines = []
+        for group_id, users in self.state["self"].items():
+            for user_id, entry in users.items():
+                state_text = "已开启" if entry.get("enabled") else "已关闭"
+                self_lines.append(f"群 {group_id} 用户 {user_id}：{state_text}（概率 {entry.get('rate')}）")
+        lines.extend(self_lines or ["未设置"])
+
+        yield event.plain_result("\n".join(lines))
+
+    @filter.command("主动回复帮助")
+    async def help(self, event: AstrMessageEvent):
+        """查看 LLM 白名单与主动回复插件帮助。"""
+        help_text = """LLM 白名单与主动回复插件帮助：
+
+LLM 白名单管理（管理员，/groupllm 或 /群llm）：
+- /groupllm on [群ID]：允许当前群或指定群使用 LLM 聊天
+- /groupllm off [群ID]：禁止当前群或指定群使用 LLM 聊天
+- /groupllm status [群ID]：查看群聊 LLM 开关状态
+- /groupllm list：查看群白名单
+- /groupllm useron <用户ID>：允许指定用户使用 LLM 聊天
+- /groupllm useroff <用户ID>：禁止指定用户使用 LLM 聊天
+- /groupllm userlist：查看用户 LLM 白名单
+
+主动回复管理（管理员）：
+- /设置群回复率 <群ID> <概率>：设置群聊的回复概率（0到1）
+- /设置用户回复率 <群ID> <用户ID> <概率>：设置群内某用户的回复概率（0到1）
+- /移除用户回复率 <群ID> <用户ID>：移除某用户的回复概率及其个人设置
+- /删除群回复率 <群ID>：删除群聊的回复概率设置
+- /开启主动回复：开启主动回复开关
+- /关闭主动回复：关闭主动回复开关
+- /白名单添加 <用户ID>：允许该用户自助管理自己的回复
+- /白名单移除 <用户ID>：取消该用户的自助管理权限
+- /白名单列表：查看自助管理白名单
+- /主动回复列表：查看全部回复概率设置
+
+所有用户可用：
+- /主动回复帮助：查看本帮助
+- /获取群ID：获取当前群ID和自己的用户ID
+
+自助管理白名单用户可用（仅影响自己在当前群的设置）：
+- /我的回复状态：查看自己在当前群的主动回复状态
+- /开启我的回复：在当前群开启自己的主动回复
+- /关闭我的回复：在当前群关闭自己的主动回复，优先于群设置
+- /设置我的回复率 <概率>：设置自己在当前群的回复概率并开启
+
+说明：主动回复仍受 LLM 白名单约束，非白名单群聊或非白名单用户不会触发主动回复。"""
+        yield event.plain_result(help_text)
+
+    @filter.command("获取群ID")
+    async def get_group_id(self, event: AstrMessageEvent):
+        """获取当前群ID和发送者用户ID。"""
+        group_id = event.get_group_id()
+        user_id = event.get_sender_id()
+        if group_id:
+            yield event.plain_result(f"当前群ID: {group_id}, 发送者用户ID: {user_id}")
+        else:
+            yield event.plain_result("这不是群聊消息，无法获取群ID。")
+
+    @filter.command("开启主动回复")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def enable_plugin(self, event: AstrMessageEvent):
+        """开启主动回复开关。"""
+        self.config["plugin_enabled"] = True
+        self._save_config()
+        yield event.plain_result("主动回复已开启。")
+
+    @filter.command("关闭主动回复")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def disable_plugin(self, event: AstrMessageEvent):
+        """关闭主动回复开关。"""
+        self.config["plugin_enabled"] = False
+        self._save_config()
+        yield event.plain_result("主动回复已关闭，LLM 白名单拦截仍然生效。")
+
+    @filter.command("白名单添加")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def add_whitelist(self, event: AstrMessageEvent, 用户ID: str):
+        """将用户加入自助管理白名单。"""
+        user_id = str(用户ID).strip()
+        if not user_id:
+            yield event.plain_result("用户ID不能为空")
+            return
+        whitelist = self._self_whitelist()
+        if user_id in whitelist:
+            yield event.plain_result(f"用户 {user_id} 已在自助管理白名单中。")
+            return
+        whitelist.append(user_id)
+        self.config["whitelist"] = whitelist
+        self._save_config()
+        yield event.plain_result(f"已将用户 {user_id} 加入自助管理白名单，该用户可在群聊中自助管理自己的主动回复。")
+
+    @filter.command("白名单移除")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def remove_whitelist(self, event: AstrMessageEvent, 用户ID: str):
+        """将用户移出自助管理白名单。"""
+        user_id = str(用户ID).strip()
+        whitelist = self._self_whitelist()
+        if user_id not in whitelist:
+            yield event.plain_result(f"用户 {user_id} 不在自助管理白名单中。")
+            return
+        whitelist.remove(user_id)
+        self.config["whitelist"] = whitelist
+        self._save_config()
+        yield event.plain_result(
+            f"已将用户 {user_id} 从自助管理白名单移除。\n"
+            "该用户已有的个人回复设置仍会生效，如需清除请使用 /移除用户回复率 <群ID> <用户ID>。"
+        )
+
+    @filter.command("白名单列表")
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def list_whitelist(self, event: AstrMessageEvent):
+        """查看自助管理白名单。"""
+        whitelist = self._self_whitelist()
+        if not whitelist:
+            yield event.plain_result("自助管理白名单为空。")
+            return
+        yield event.plain_result("自助管理白名单用户：\n" + "\n".join(whitelist))
+
+    @filter.command("开启我的回复")
+    async def enable_my_reply(self, event: AstrMessageEvent):
+        """在当前群开启自己的主动回复。"""
+        group_id, user_id, error = self._self_context(event)
+        if error:
+            yield event.plain_result(error)
+            return
+        if not self.plugin_enabled:
+            yield event.plain_result("主动回复当前已被管理员关闭，暂时无法开启。")
+            return
+        users = self.state["self"].setdefault(group_id, {})
+        entry = users.get(user_id)
+        if entry is None:
+            inherited = self._inherited_rate(group_id, user_id)
+            rate = inherited if inherited > 0 else self._default_self_rate()
+            users[user_id] = {"enabled": True, "rate": rate}
+            self._save_state()
+            yield event.plain_result(f"已开启你在本群的主动回复，回复概率为 {rate}")
+        elif entry.get("enabled"):
+            yield event.plain_result(f"你在本群的主动回复已经是开启状态，回复概率为 {entry['rate']}")
+        else:
+            if entry["rate"] <= 0:
+                inherited = self._inherited_rate(group_id, user_id)
+                entry["rate"] = inherited if inherited > 0 else self._default_self_rate()
+            entry["enabled"] = True
+            self._save_state()
+            yield event.plain_result(f"已开启你在本群的主动回复，回复概率为 {entry['rate']}")
+
+    @filter.command("关闭我的回复")
+    async def disable_my_reply(self, event: AstrMessageEvent):
+        """在当前群关闭自己的主动回复。"""
+        group_id, user_id, error = self._self_context(event)
+        if error:
+            yield event.plain_result(error)
+            return
+        users = self.state["self"].setdefault(group_id, {})
+        entry = users.get(user_id)
+        if entry is not None and not entry.get("enabled"):
+            yield event.plain_result("你在本群的主动回复已经是关闭状态。")
+            return
+        if entry is None:
+            inherited = self._inherited_rate(group_id, user_id)
+            rate = inherited if inherited > 0 else self._default_self_rate()
+            users[user_id] = {"enabled": False, "rate": rate}
+        else:
+            entry["enabled"] = False
+        self._save_state()
+        yield event.plain_result("已关闭你在本群的主动回复，之后不会再自动回复你的消息。")
+
+    @filter.command("设置我的回复率")
+    async def set_my_reply_rate(self, event: AstrMessageEvent, 概率: float):
+        """设置自己在当前群的回复概率。"""
+        group_id, user_id, error = self._self_context(event)
+        if error:
+            yield event.plain_result(error)
+            return
+        if not self.plugin_enabled:
+            yield event.plain_result("主动回复当前已被管理员关闭，无法修改回复概率。")
+            return
+        rate = self._to_rate(概率)
+        if rate is None:
+            yield event.plain_result("概率必须在0到1之间")
+            return
+        self.state["self"].setdefault(group_id, {})[user_id] = {
+            "enabled": rate > 0,
+            "rate": rate,
+        }
+        self._save_state()
+        if rate > 0:
+            yield event.plain_result(f"已设置你在本群的回复概率为 {rate}，主动回复已开启。")
+        else:
+            yield event.plain_result("已设置你在本群的回复概率为 0，主动回复保持关闭。")
+
+    @filter.command("我的回复状态")
+    async def my_reply_status(self, event: AstrMessageEvent):
+        """查看自己在当前群的主动回复状态。"""
+        group_id, user_id, error = self._self_context(event)
+        if error:
+            yield event.plain_result(error)
+            return
+        lines = [
+            f"主动回复总开关：{'已开启' if self.plugin_enabled else '已关闭'}",
+            f"当前群 LLM 权限：{'已允许' if self._is_llm_allowed(event) else '未允许（不会主动回复）'}",
+            f"群ID：{group_id}，用户ID：{user_id}",
+            f"本群状态：{self._describe_user_state(group_id, user_id)}",
+        ]
+        yield event.plain_result("\n".join(lines))
+
+    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE)
+    async def on_group_message(self, event: AstrMessageEvent):
+        """按概率触发群聊主动回复。"""
+        if not self.plugin_enabled:
+            return
+        if event.is_at_or_wake_command or event.is_stopped():
+            return
+        if getattr(event, "call_llm", False):
+            return
+        if event.get_extra("provider_request") is not None:
+            return
+
+        group_id = str(event.get_group_id() or "").strip()
+        user_id = str(event.get_sender_id() or "").strip()
+        self_id = str(event.get_self_id() or "").strip()
+        if not group_id or not user_id or (self_id and user_id == self_id):
+            return
+        if not self._is_llm_allowed(event):
+            return
+
+        text = event.message_str or ""
+        if not text.strip():
+            return
+        for pattern in self._get_skip_patterns():
+            if pattern.match(text):
+                return
+
+        rate = self._resolve_rate(group_id, user_id)
+        if rate <= 0 or random.random() >= rate:
+            return
+
+        conversation = await self._get_current_conversation(event)
+        yield event.request_llm(prompt=text, conversation=conversation)
+
     async def terminate(self) -> None:
-        logger.info("GroupLLMGuard terminated.")
+        logger.info("LLMWhitelistReplyPlugin terminated.")

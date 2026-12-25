@@ -3,13 +3,14 @@
     "description": "允许 LLM 聊天的群聊 ID（白名单模式）",
     "type": "list",
     "default": [],
-    "hint": "填写平台群号 group_id。也支持 platform:group_id、platform_id:group_id 或完整 UMO，用于区分多个同平台机器人。只有在此列表中的群才允许使用 LLM，其余群一律拦截。留空则所有群都被拦截。"
+    "hint": "填写平台群号 group_id。也支持 platform:group_id、platform_id:group_id 或完整 UMO，用于区分多个同平台机器人。只有在此列表中的群才允许使用 LLM，其余群一律拦截；主动回复同样受此限制。留空则所有群都被拦截。",
+    "obvious_hint": true
   },
   "enabled_user_ids": {
     "description": "允许 LLM 聊天的用户 ID（用户白名单）",
     "type": "list",
     "default": [],
-    "hint": "填写平台用户 ID（user_id）。即使该用户所在的群不在群白名单中，只要用户在此列表中，也可以正常使用 LLM。也支持 platform:user_id 格式。"
+    "hint": "填写平台用户 ID（user_id）。即使该用户所在的群不在群白名单中，只要用户在此列表中，也可以正常使用 LLM 及触发主动回复。也支持 platform:user_id 格式。"
   },
   "allow_command_llm": {
     "description": "允许指令内调用 LLM",
@@ -22,5 +23,36 @@
     "type": "string",
     "default": "",
     "hint": "普通 LLM 聊天被拦截时回复的提示。留空表示静默拦截，推荐留空避免群内刷屏。"
+  },
+  "plugin_enabled": {
+    "description": "主动回复开关",
+    "type": "bool",
+    "default": true,
+    "hint": "控制主动回复是否启用，不影响 LLM 白名单拦截。也可用 /开启主动回复 和 /关闭主动回复 修改。",
+    "obvious_hint": true
+  },
+  "whitelist": {
+    "description": "主动回复自助管理白名单",
+    "type": "list",
+    "default": [],
+    "hint": "名单内的用户可在群聊中自助开启、关闭自己的主动回复并设置回复概率。与上面的“允许 LLM 聊天的用户 ID”不是同一个白名单。",
+    "obvious_hint": true
+  },
+  "self_enable_default_rate": {
+    "description": "自助开启主动回复时的默认概率",
+    "type": "float",
+    "default": 0.3,
+    "slider": {
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05
+    },
+    "hint": "自助管理白名单用户执行 /开启我的回复 且没有历史概率或可继承概率时使用"
+  },
+  "regex_commands": {
+    "description": "跳过主动回复的正则表达式",
+    "type": "list",
+    "default": [],
+    "hint": "消息文本从头匹配其中任一正则时不触发主动回复，保存后实时生效。"
   }
 }
