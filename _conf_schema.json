@@ -38,6 +38,39 @@
     "hint": "名单内的用户可在群聊中自助开启、关闭自己的主动回复并设置回复概率。与上面的“允许 LLM 聊天的用户 ID”不是同一个白名单。",
     "obvious_hint": true
   },
+  "user_reply_rates": {
+    "description": "按群聊和用户单独设置主动回复概率",
+    "type": "template_list",
+    "templates": {
+      "reply_rate": {
+        "name": "用户回复概率",
+        "items": {
+          "group_id": {
+            "description": "群ID",
+            "type": "string",
+            "default": ""
+          },
+          "user_id": {
+            "description": "用户ID",
+            "type": "string",
+            "default": ""
+          },
+          "rate": {
+            "description": "回复概率（0到1）",
+            "type": "float",
+            "default": 0.3,
+            "slider": {
+              "min": 0.0,
+              "max": 1.0,
+              "step": 0.05
+            }
+          }
+        }
+      }
+    },
+    "default": [],
+    "hint": "每个条目单独设置某个群中某个用户的主动回复概率，与 /设置用户回复率 共享同一份数据；优先级高于群回复概率，低于用户个人开关设置。"
+  },
   "self_enable_default_rate": {
     "description": "自助开启主动回复时的默认概率",
     "type": "float",

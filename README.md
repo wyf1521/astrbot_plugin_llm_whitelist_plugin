@@ -53,6 +53,8 @@ https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
 /主动回复列表                         # 查看所有回复概率设置
 ```
 
+在 AstrBot 插件配置 UI 中，也可以通过 `user_reply_rates`（用户回复概率）为每个 `群ID + 用户ID` 单独设置概率。该配置与 `/设置用户回复率`、`/移除用户回复率` 共享同一份数据，可在 UI 或指令中任意一侧修改。
+
 ### 所有用户可用
 
 ```text
@@ -104,12 +106,15 @@ https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
 - `blocked_reply`: 默认空字符串，表示静默拦截。填入文字后，拦截普通 LLM 聊天时会回复这段提示。
 - `plugin_enabled`: 主动回复开关，默认开启。关闭后不影响 LLM 白名单拦截。
 - `whitelist`: 主动回复自助管理白名单（用户 ID 列表）。
+- `user_reply_rates`: 按群聊和用户单独设置主动回复概率（`群ID + 用户ID + 概率`），与 `/设置用户回复率` 共享数据。
 - `self_enable_default_rate`: 自助开启主动回复时没有历史概率也没有可继承概率时使用的默认概率，默认 0.3。
 - `regex_commands`: 正则表达式列表，消息文本从头匹配任一正则时不触发主动回复，保存后实时生效，无需重载。
 
 ## 数据存储
 
-回复概率与自助设置保存在 `data/plugin_data/astrbot_plugin_llm_whitelist_plugin/state.json`，写入采用临时文件替换避免损坏。数据文件损坏时会自动备份为 `state.json.bak`。
+群回复概率与白名单用户自助设置保存在 `data/plugin_data/astrbot_plugin_llm_whitelist_plugin/state.json`，写入采用临时文件替换避免损坏。数据文件损坏时会自动备份为 `state.json.bak`。
+
+管理员按用户设置的概率保存在插件配置项 `user_reply_rates` 中。旧版 `state.json` 内的 `users` 数据会在加载时自动迁移到该配置项并清空 `state.json` 中的旧数据。
 
 如果配置中仍存在旧版的 `active_reply_rates` 字段，加载时会自动迁移到数据文件并移除该字段。
 

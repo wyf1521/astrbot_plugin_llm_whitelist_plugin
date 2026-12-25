@@ -13,6 +13,7 @@ PLUGIN_NAME = "astrbot_plugin_llm_whitelist_plugin"
 DEFAULT_SELF_RATE = 0.3
 PLUGIN_MARK_BLOCKED = "astrbot_plugin_group_llm_guard_blocked"
 COMMAND_FILTER_CLASS_NAMES = {"CommandFilter", "CommandGroupFilter"}
+USER_RATE_TEMPLATE_KEY = "reply_rate"
 
 
 class LLMWhitelistReplyPlugin(Star):
@@ -23,6 +24,7 @@ class LLMWhitelistReplyPlugin(Star):
         self._skip_cache_key = None
         self._skip_patterns = []
         self.state = self._load_state()
+        self._migrate_user_rates()
 
     # ---------- 数据与配置 ----------
 
@@ -179,6 +181,87 @@ class LLMWhitelistReplyPlugin(Star):
     def _default_self_rate(self):
         rate = self._to_rate(self.config.get("self_enable_default_rate", DEFAULT_SELF_RATE))
         return DEFAULT_SELF_RATE if rate is None else rate
+
+    def _parse_user_rate_entries(self, raw):
+        result = []
+        if not isinstance(raw, list):
+            return result
+        seen = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            group_id = str(item.get("group_id", "")).strip()
+            user_id = str(item.get("user_id", "")).strip()
+            rate = self._to_rate(item.get("rate"))
+            if not group_id or not user_id or rate is None:
+                continue
+            key = (group_id, user_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append((group_id, user_id, rate))
+        return result
+
+    def _dump_user_rate_entries(self, entries):
+        return [
+            {
+                "__template_key": USER_RATE_TEMPLATE_KEY,
+                "group_id": group_id,
+                "user_id": user_id,
+                "rate": rate,
+            }
+            for group_id, user_id, rate in entries
+        ]
+
+    def _user_rate_map(self):
+        result = {}
+        for group_id, user_id, rate in self._parse_user_rate_entries(
+            self.config.get("user_reply_rates", [])
+        ):
+            result.setdefault(group_id, {})[user_id] = rate
+        return result
+
+    def _set_user_rate(self, group_id, user_id, rate):
+        entries = self._parse_user_rate_entries(self.config.get("user_reply_rates", []))
+        for index, (gid, uid, _) in enumerate(entries):
+            if gid == group_id and uid == user_id:
+                entries[index] = (group_id, user_id, rate)
+                break
+        else:
+            entries.append((group_id, user_id, rate))
+        self.config["user_reply_rates"] = self._dump_user_rate_entries(entries)
+        self._save_config()
+
+    def _remove_user_rate(self, group_id, user_id):
+        entries = self._parse_user_rate_entries(self.config.get("user_reply_rates", []))
+        kept = [entry for entry in entries if not (entry[0] == group_id and entry[1] == user_id)]
+        if len(kept) == len(entries):
+            return False
+        self.config["user_reply_rates"] = self._dump_user_rate_entries(kept)
+        self._save_config()
+        return True
+
+    def _migrate_user_rates(self):
+        legacy = self._clean_user_map(self.state.get("users"))
+        existing = {
+            (group_id, user_id)
+            for group_id, user_id, _ in self._parse_user_rate_entries(
+                self.config.get("user_reply_rates", [])
+            )
+        }
+        entries = self._parse_user_rate_entries(self.config.get("user_reply_rates", []))
+        changed = False
+        for group_id, users in legacy.items():
+            for user_id, rate in users.items():
+                if (group_id, user_id) not in existing:
+                    entries.append((group_id, user_id, rate))
+                    changed = True
+        if changed:
+            self.config["user_reply_rates"] = self._dump_user_rate_entries(entries)
+            self._save_config()
+        if self.state.get("users"):
+            self.state["users"] = {}
+            self._save_state()
 
     # ---------- 群聊 / 用户 LLM 白名单 ----------
 
@@ -425,7 +508,7 @@ class LLMWhitelistReplyPlugin(Star):
         return group_id, user_id, None
 
     def _inherited_rate(self, group_id, user_id):
-        users = self.state["users"].get(group_id, {})
+        users = self._user_rate_map().get(group_id, {})
         if user_id in users:
             return users[user_id]
         return self.state["groups"].get(group_id, 0.0)
@@ -444,7 +527,7 @@ class LLMWhitelistReplyPlugin(Star):
             if entry["rate"] > 0:
                 return f"已关闭（个人开关优先于群设置，重新开启后概率为 {entry['rate']}）"
             return "已关闭（个人概率 0，重新开启将继承群设置或使用默认概率）"
-        users = self.state["users"].get(group_id, {})
+        users = self._user_rate_map().get(group_id, {})
         if user_id in users:
             return f"未单独开关，当前使用管理员设置的概率 {users[user_id]}"
         if group_id in self.state["groups"]:
@@ -494,7 +577,7 @@ class LLMWhitelistReplyPlugin(Star):
         if rate is None:
             yield event.plain_result("概率必须在0到1之间")
             return
-        self.state["users"].setdefault(group_id, {})[user_id] = rate
+        self._set_user_rate(group_id, user_id, rate)
         had_self = self.state["self"].get(group_id, {}).pop(user_id, None) is not None
         if not self.state["self"].get(group_id):
             self.state["self"].pop(group_id, None)
@@ -510,13 +593,7 @@ class LLMWhitelistReplyPlugin(Star):
         """移除某个用户的回复概率及其个人设置。"""
         group_id = str(群ID).strip()
         user_id = str(用户ID).strip()
-        removed = False
-        users = self.state["users"].get(group_id, {})
-        if user_id in users:
-            del users[user_id]
-            removed = True
-            if not users:
-                self.state["users"].pop(group_id, None)
+        removed = self._remove_user_rate(group_id, user_id)
         self_users = self.state["self"].get(group_id, {})
         if user_id in self_users:
             del self_users[user_id]
@@ -555,7 +632,7 @@ class LLMWhitelistReplyPlugin(Star):
         lines.append("管理员设置的用户回复概率：")
         user_lines = [
             f"群 {group_id} 用户 {user_id}：{rate}"
-            for group_id, users in self.state["users"].items()
+            for group_id, users in self._user_rate_map().items()
             for user_id, rate in users.items()
         ]
         lines.extend(user_lines or ["未设置"])
