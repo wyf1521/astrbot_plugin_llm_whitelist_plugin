@@ -25,9 +25,9 @@ https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
 
 ## WebUI 管理面板
 
-插件附带独立管理页面 `views/management/`，需要 AstrBot 支持插件视图（Plugin Views / Pages，约 v4.24.2 及以上）。
+插件附带独立管理页面，目录为 `pages/management/`。AstrBot 的插件页面目录约定在不同版本间有差异：v4.26 至 v4.28 只扫描 `pages/`，v4.29 起同时支持 `views/` 与 `pages/`（后者作为兼容别名）。为兼容两个版本区间，页面统一放在 `pages/` 下，`metadata.yaml` 中的 `views` 声明与 `.astrbot-plugin/i18n/zh-CN.json` 中的标题用于新版侧栏显示标题和图标。
 
-打开方式：在 AstrBot WebUI 进入插件卡片 → 插件详情页 → 点击「管理面板」。
+打开方式：在 AstrBot WebUI 左侧「插件页面」列表中找到「管理面板」，或进入插件卡片 → 插件详情页 → 点击「管理面板」。
 
 面板分为四个页签：
 
@@ -36,7 +36,16 @@ https://github.com/wyf1521/astrbot_plugin_llm_whitelist_plugin
 - **自助管理**：自助管理白名单、用户个人回复设置查询与重置
 - **正则跳过**：逐行维护跳过主动回复的正则表达式
 
-页面内的操作直接写入插件配置与状态文件，与聊天指令共享同一份数据。所有修改在指令侧与面板侧都会同步生效。若插件详情页未显示管理面板，请在 WebUI 重载插件后刷新插件详情页；AstrBot 版本低于插件视图要求时，仍可使用配置 UI 和指令管理。
+页面内的操作直接写入插件配置与状态文件，与聊天指令共享同一份数据。所有修改在指令侧与面板侧都会同步生效。
+
+若侧栏未出现「管理面板」，可按以下顺序检查：
+
+1. 确认 AstrBot 版本不低于 v4.26（插件页面功能从该版本起提供）。
+2. 确认插件目录下存在 `pages/management/index.html`，即已更新到包含该页面的版本。
+3. 在 WebUI 重载插件或重启 AstrBot，然后刷新页面；侧栏列表在重载后重新生成。
+4. 若仍不显示，检查 AstrBot 日志中是否有插件加载失败或元数据校验失败的信息。
+
+AstrBot 版本低于 v4.26 时不支持插件页面，仍可使用配置 UI 和指令管理。
 
 ## 使用
 
